@@ -4,11 +4,7 @@
  * Peuple la base de donnees avec des donnees synthetiques chargees
  * depuis les fichiers JSON dans data/.
  *
- * Fichiers sources :
- *   - data/clients.json        15 clients
- *   - data/transactions.json   63 transactions
- *   - data/sanctions.json      10 sanctions
- *   - data/rules_config.json   6 regles
+ * Supporte SQLite (dev) et PostgreSQL (production/Supabase).
  *
  * Utilisation :
  *   npm run seed
@@ -16,7 +12,7 @@
 
 const { v4: uuidv4 } = require('uuid');
 const path = require('path');
-const db = require('../db');
+const { initDatabase, all, get, run, closeDatabase } = require('../db');
 const rules = require('../services/rules');
 const justification = require('../services/justification');
 
@@ -32,59 +28,48 @@ const sanctionsData = require(path.join(DATA_DIR, 'sanctions.json')).sanctions;
 const rulesConfig = require(path.join(DATA_DIR, 'rules_config.json'));
 
 // ===============================================================
+// Helper : retourne NOW() pour SQLite ou PostgreSQL
+// ===============================================================
+
+function now() {
+  return new Date().toISOString();
+}
+
+// ===============================================================
 // Mapping des profils de risque
 // ===============================================================
 
-/**
- * Convertit un risk_profile en risk_level initial.
- */
 function getInitialRiskLevel(profile) {
-  switch (profile) {
-    case 'structuring':
-    case 'velocity':
-    case 'sanctions_match':
-    case 'cumulative_balance':
-    case 'pep':
-    case 'pep_high':
-    case 'unusual_amount':
-    case 'velocity_high':
-    case 'pep_structuring':
-    case 'structuring_small':
-      return 'low'; // Sera recalcule par le moteur de detection
-    default:
-      return 'low';
-  }
+  return 'low';
 }
 
 // ===============================================================
 // Script principal
 // ===============================================================
 
-/**
- * Execute le seed complet.
- */
 async function seed() {
   console.log('=== Debut du seed ===\n');
 
   // Initialiser la base
-  const { initDatabase } = require('../db');
   await initDatabase();
   console.log('[OK] Base de donnees initialisee');
 
   // Vider les tables existantes
-  db.run('DELETE FROM declarations');
-  db.run('DELETE FROM alerts');
-  db.run('DELETE FROM transactions');
-  db.run('DELETE FROM clients');
-  db.run('DELETE FROM sanctions');
-  db.run('DELETE FROM rules_config');
+  await run('DELETE FROM declarations');
+  await run('DELETE FROM alerts');
+  await run('DELETE FROM transactions');
+  await run('DELETE FROM clients');
+  await run('DELETE FROM sanctions');
+  await run('DELETE FROM rules_config');
   console.log('[OK] Tables videes');
+
+  const ts = now();
 
   // ---- Inserer les clients ----
   for (const client of clients) {
-    db.run(`
+    await run(`
       INSERT INTO clients (id, first_name, last_name, date_of_birth, national_id, phone, address, account_numbers, is_pep, pep_function, risk_level, risk_score, total_balance, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [
       client.id,
       client.first_name,
@@ -99,15 +84,17 @@ async function seed() {
       getInitialRiskLevel(client.risk_profile),
       0,
       client.total_balance || 0,
+      ts,
+      ts,
     ]);
   }
   console.log(`[OK] ${clients.length} clients inseres`);
 
   // ---- Inserer les transactions ----
   for (const tx of transactions) {
-    db.run(`
+    await run(`
       INSERT INTO transactions (id, client_id, account_number, type, amount, currency, date, branch, description, is_suspicious, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, datetime('now'))
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
     `, [
       tx.id,
       tx.client_id,
@@ -118,15 +105,16 @@ async function seed() {
       tx.date,
       tx.branch || null,
       tx.description || null,
+      ts,
     ]);
   }
   console.log(`[OK] ${transactions.length} transactions inserees`);
 
   // ---- Inserer les sanctions ----
   for (const sanction of sanctionsData) {
-    db.run(`
+    await run(`
       INSERT INTO sanctions (id, name, aliases, type, country, list_source, reason, status, added_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [
       sanction.id,
       sanction.name,
@@ -136,15 +124,17 @@ async function seed() {
       sanction.list_source,
       sanction.reason || null,
       sanction.status || 'active',
+      ts,
+      ts,
     ]);
   }
   console.log(`[OK] ${sanctionsData.length} sanctions inserees`);
 
   // ---- Inserer les regles ----
   for (const rule of rulesConfig.rules) {
-    db.run(`
+    await run(`
       INSERT INTO rules_config (id, rule_name, description, is_active, weight, threshold_value, threshold_period_hours, config, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [
       uuidv4(),
       rule.name,
@@ -154,30 +144,29 @@ async function seed() {
       null,
       null,
       JSON.stringify(rule.params),
+      ts,
+      ts,
     ]);
   }
   console.log(`[OK] ${rulesConfig.rules.length} regles inserees`);
 
   // ---- Generer les alertes via le moteur de detection ----
-  const sanctionsList = db.all('SELECT * FROM sanctions WHERE status = ?', ['active']);
+  const sanctionsList = await all('SELECT * FROM sanctions WHERE status = ?', ['active']);
   let alertCount = 0;
   const alertSummary = {};
 
   for (const txData of transactions) {
-    const client = db.get('SELECT * FROM clients WHERE id = ?', [txData.client_id]);
+    const client = await get('SELECT * FROM clients WHERE id = ?', [txData.client_id]);
     if (!client) continue;
 
-    const txRow = db.get(
-      'SELECT * FROM transactions WHERE id = ?',
-      [txData.id]
-    );
+    const txRow = await get('SELECT * FROM transactions WHERE id = ?', [txData.id]);
     if (!txRow) continue;
 
     const formattedClient = {
       id: client.id,
       first_name: client.first_name,
       last_name: client.last_name,
-      is_pep: client.is_pep === 1,
+      is_pep: client.is_pep === 1 || client.is_pep === true,
       pep_function: client.pep_function,
       total_balance: client.total_balance,
       account_numbers: client.account_numbers,
@@ -193,14 +182,14 @@ async function seed() {
       account_number: txRow.account_number,
     };
 
-    const result = rules.evaluateAll(formattedTx, formattedClient, { sanctionsList });
+    const result = await rules.evaluateAll(formattedTx, formattedClient, { sanctionsList });
 
     if (result.rulesTriggered.length > 0) {
       const alertText = justification.generateAlertText(formattedClient, result.rulesDetail);
 
-      db.run(`
+      await run(`
         INSERT INTO alerts (id, client_id, transaction_id, risk_level, risk_score, rules_triggered, rules_detail, justification, status, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', datetime('now'), datetime('now'))
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
       `, [
         uuidv4(),
         formattedClient.id,
@@ -210,15 +199,17 @@ async function seed() {
         JSON.stringify(result.rulesTriggered),
         JSON.stringify(result.rulesDetail),
         alertText,
+        ts,
+        ts,
       ]);
 
       // Marquer la transaction comme suspecte
-      db.run('UPDATE transactions SET is_suspicious = 1 WHERE id = ?', [formattedTx.id]);
+      await run('UPDATE transactions SET is_suspicious = 1 WHERE id = ?', [formattedTx.id]);
 
       // Mettre a jour le score du client
-      db.run(
-        'UPDATE clients SET risk_level = ?, risk_score = ?, updated_at = datetime(\'now\') WHERE id = ?',
-        [result.riskLevel, result.score, formattedClient.id]
+      await run(
+        'UPDATE clients SET risk_level = ?, risk_score = ?, updated_at = ? WHERE id = ?',
+        [result.riskLevel, result.score, ts, formattedClient.id]
       );
 
       // Compter par regle
@@ -234,12 +225,11 @@ async function seed() {
   console.log('    Repartition par regle :', alertSummary);
 
   // ---- Recalculer le score de risque de chaque client ----
-  // Le score du client est le MAX de tous ses alertes actives
-  const allClients = db.all('SELECT id FROM clients', []);
+  const allClients = await all('SELECT id FROM clients', []);
   let updatedCount = 0;
 
   for (const c of allClients) {
-    const maxAlert = db.get(
+    const maxAlert = await get(
       `SELECT MAX(risk_score) as max_score, risk_level
        FROM alerts WHERE client_id = ?
        GROUP BY client_id`,
@@ -247,9 +237,9 @@ async function seed() {
     );
 
     if (maxAlert && maxAlert.max_score > 0) {
-      db.run(
-        `UPDATE clients SET risk_level = ?, risk_score = ?, updated_at = datetime('now') WHERE id = ?`,
-        [maxAlert.risk_level, maxAlert.max_score, c.id]
+      await run(
+        `UPDATE clients SET risk_level = ?, risk_score = ?, updated_at = ? WHERE id = ?`,
+        [maxAlert.risk_level, maxAlert.max_score, ts, c.id]
       );
       updatedCount++;
     }
@@ -257,19 +247,15 @@ async function seed() {
 
   console.log(`[OK] ${updatedCount} scores clients recalcules`);
 
-  // ---- Sauvegarder ----
-  db.saveDatabaseImmediate();
-  console.log('[OK] Base sauvegardee sur disque');
-
   // ---- Resume ----
   const stats = {
-    clients: db.get('SELECT COUNT(*) as count FROM clients').count,
-    transactions: db.get('SELECT COUNT(*) as count FROM transactions').count,
-    sanctions: db.get('SELECT COUNT(*) as count FROM sanctions').count,
-    rules: db.get('SELECT COUNT(*) as count FROM rules_config').count,
-    alerts: db.get('SELECT COUNT(*) as count FROM alerts').count,
-    high_risk: db.get('SELECT COUNT(*) as count FROM clients WHERE risk_level = ?', ['high']).count,
-    medium_risk: db.get('SELECT COUNT(*) as count FROM clients WHERE risk_level = ?', ['medium']).count,
+    clients: (await get('SELECT COUNT(*) as count FROM clients')).count,
+    transactions: (await get('SELECT COUNT(*) as count FROM transactions')).count,
+    sanctions: (await get('SELECT COUNT(*) as count FROM sanctions')).count,
+    rules: (await get('SELECT COUNT(*) as count FROM rules_config')).count,
+    alerts: (await get('SELECT COUNT(*) as count FROM alerts')).count,
+    high_risk: (await get('SELECT COUNT(*) as count FROM clients WHERE risk_level = ?', ['high'])).count,
+    medium_risk: (await get('SELECT COUNT(*) as count FROM clients WHERE risk_level = ?', ['medium'])).count,
   };
 
   console.log('\n=== Resume ===');
@@ -285,10 +271,12 @@ async function seed() {
 
 // Executer si lance directement
 if (require.main === module) {
-  seed().catch((err) => {
-    console.error('Erreur lors du seed:', err);
-    process.exit(1);
-  });
+  seed()
+    .then(() => closeDatabase())
+    .catch((err) => {
+      console.error('Erreur lors du seed:', err);
+      process.exit(1);
+    });
 }
 
 module.exports = { seed };

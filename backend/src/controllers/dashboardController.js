@@ -3,33 +3,18 @@
  *
  * Endpoint GET /api/dashboard :
  *   Retourne les statistiques globales et les alertes recentes.
- *
- * Utilisation :
- *   router.get('/dashboard', dashboardController.dashboard);
  */
 
-const db = require('../db');
+const { get, all } = require('../db');
 
 /**
  * GET /api/dashboard
- *
- * Reponse 200 :
- * {
- *   "total_clients": 45,
- *   "total_transactions": 234,
- *   "alerts_summary": { "pending": 12, "confirmed": 8, "high_risk": 5 },
- *   "recent_alerts": [...],
- *   "risk_distribution": { "low": 30, "medium": 10, "high": 5 },
- *   "monthly_stats": { "transactions": 234, "alerts_generated": 23, "declarations_filed": 8 }
- * }
  */
-function dashboard(req, res) {
-  // Comptage global
-  const clientsRow = db.get('SELECT COUNT(*) as count FROM clients', []);
-  const transactionsRow = db.get('SELECT COUNT(*) as count FROM transactions', []);
+async function dashboard(req, res) {
+  const clientsRow = await get('SELECT COUNT(*) as count FROM clients', []);
+  const transactionsRow = await get('SELECT COUNT(*) as count FROM transactions', []);
 
-  // Alerts summary
-  const alertsSummary = db.get(`
+  const alertsSummary = await get(`
     SELECT
       SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) as pending,
       SUM(CASE WHEN status = 'confirmed' THEN 1 ELSE 0 END) as confirmed,
@@ -37,8 +22,7 @@ function dashboard(req, res) {
     FROM alerts
   `, []);
 
-  // Risk distribution
-  const riskDist = db.get(`
+  const riskDist = await get(`
     SELECT
       SUM(CASE WHEN risk_level = 'low' THEN 1 ELSE 0 END) as low,
       SUM(CASE WHEN risk_level = 'medium' THEN 1 ELSE 0 END) as medium,
@@ -46,8 +30,7 @@ function dashboard(req, res) {
     FROM clients
   `, []);
 
-  // Recent alerts (5 dernieres)
-  const recentAlerts = db.all(`
+  const recentAlerts = await all(`
     SELECT a.*, c.first_name || ' ' || c.last_name as client_name
     FROM alerts a
     LEFT JOIN clients c ON a.client_id = c.id
@@ -55,18 +38,17 @@ function dashboard(req, res) {
     LIMIT 5
   `, []);
 
-  // Monthly stats
-  const monthlyTx = db.get(`
+  const monthlyTx = await get(`
     SELECT COUNT(*) as count FROM transactions
     WHERE date >= datetime('now', '-30 days')
   `, []);
 
-  const monthlyAlerts = db.get(`
+  const monthlyAlerts = await get(`
     SELECT COUNT(*) as count FROM alerts
     WHERE created_at >= datetime('now', '-30 days')
   `, []);
 
-  const monthlyDeclarations = db.get(`
+  const monthlyDeclarations = await get(`
     SELECT COUNT(*) as count FROM declarations
     WHERE created_at >= datetime('now', '-30 days')
   `, []);

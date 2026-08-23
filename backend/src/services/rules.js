@@ -13,18 +13,15 @@
  *
  * Utilisation :
  *   const rules = require('./services/rules');
- *   const results = rules.evaluateAll(transaction, client, context);
+ *   const results = await rules.evaluateAll(transaction, client, context);
  */
 
 const config = require('../config');
-const db = require('../db');
+const { all, get } = require('../db');
 const matching = require('./matching');
 
 /**
  * Charge les parametres d'une regle depuis rules_config.json.
- *
- * @param {string} ruleName - Nom de la regle
- * @returns {Object} Parametres de la regle
  */
 function getRuleConfig(ruleName) {
   const rule = config.rules.find((r) => r.name === ruleName);
@@ -38,26 +35,16 @@ function getRuleConfig(ruleName) {
 // Regle 1 : Montant inhabituel
 // ===============================================================
 
-/**
- * Verifie si un depot est inhabituel par rapport a l'historique du client.
- *
- * @param {Object} transaction - { type, amount, client_id }
- * @param {Object} client - { id, first_name, last_name }
- * @param {Object} context - { averageAmount, periodDays }
- * @returns {Object} { triggered, score, detail }
- */
-function checkUnusualAmount(transaction, client, context = {}) {
+async function checkUnusualAmount(transaction, client, context = {}) {
   const rule = getRuleConfig('unusual_amount');
   if (!rule.enabled) return { triggered: false, score: 0, detail: null };
 
-  // Seulement pour les depots et retraits
   if (!['deposit', 'withdrawal'].includes(transaction.type)) {
     return { triggered: false, score: 0, detail: null };
   }
 
-  // Calculer la moyenne des 90 derniers jours
   const historyDays = context.periodDays || rule.params.history_days || 90;
-  const avgRow = db.get(`
+  const avgRow = await get(`
     SELECT AVG(amount) as avg_amount
     FROM transactions
     WHERE client_id = ?
@@ -67,7 +54,6 @@ function checkUnusualAmount(transaction, client, context = {}) {
 
   const avgAmount = context.averageAmount || (avgRow && avgRow.avg_amount ? avgRow.avg_amount : 0);
 
-  // Si pas d'historique, ne pas declencher
   if (avgAmount === 0) {
     return { triggered: false, score: 0, detail: null };
   }
@@ -101,20 +87,10 @@ function checkUnusualAmount(transaction, client, context = {}) {
 // Regle 2 : Structuring (fractionnement)
 // ===============================================================
 
-/**
- * Detecte un pattern de structuring : plusieurs depots proches du seuil
- * dans une courte periode.
- *
- * @param {Object} transaction - { type, amount, client_id, account_number, branch, date }
- * @param {Object} client - { id, first_name, last_name, is_pep }
- * @param {Object} context - {}
- * @returns {Object} { triggered, score, detail }
- */
-function checkStructuring(transaction, client, context = {}) {
+async function checkStructuring(transaction, client, context = {}) {
   const rule = getRuleConfig('structuring');
   if (!rule.enabled) return { triggered: false, score: 0, detail: null };
 
-  // Seulement pour les depots
   if (transaction.type !== 'deposit') {
     return { triggered: false, score: 0, detail: null };
   }
@@ -124,7 +100,6 @@ function checkStructuring(transaction, client, context = {}) {
   const cumulativeThreshold = rule.params.cumulative_threshold || 400000;
   const declarationThreshold = rule.params.declaration_threshold || 500000;
 
-  // Ajustement PPE : reduction de 30% des seuils
   let adjustedCumulative = cumulativeThreshold;
   let adjustedDeclaration = declarationThreshold;
   if (client.is_pep) {
@@ -133,9 +108,8 @@ function checkStructuring(transaction, client, context = {}) {
     adjustedDeclaration = Math.round(declarationThreshold * pepReduction);
   }
 
-  // Chercher les depots du meme client dans la fenetre de temps
   const txDate = transaction.date || new Date().toISOString();
-  const nearbyTransactions = db.all(`
+  const nearbyTransactions = await all(`
     SELECT id, amount, branch, date
     FROM transactions
     WHERE client_id = ?
@@ -144,7 +118,6 @@ function checkStructuring(transaction, client, context = {}) {
     ORDER BY date ASC
   `, [client.id, txDate, `-${periodHours}`, txDate, periodHours]);
 
-  // Ajouter la transaction courante si pas deja en base
   const allTransactions = [...nearbyTransactions];
   if (!nearbyTransactions.find(t => t.id === transaction.id)) {
     allTransactions.push({
@@ -155,7 +128,6 @@ function checkStructuring(transaction, client, context = {}) {
     });
   }
 
-  // Filtrer : chaque transaction < seuil de declaration
   const underThreshold = allTransactions.filter((t) => t.amount < adjustedDeclaration);
 
   if (underThreshold.length < minTransactions) {
@@ -167,7 +139,6 @@ function checkStructuring(transaction, client, context = {}) {
     return { triggered: false, score: 0, detail: null };
   }
 
-  // Detecter les agences differentes
   const branches = [...new Set(underThreshold.map((t) => t.branch).filter(Boolean))];
   const multiAgency = branches.length > 1;
 
@@ -193,15 +164,7 @@ function checkStructuring(transaction, client, context = {}) {
 // Regle 3 : Velo cite anormale
 // ===============================================================
 
-/**
- * Detecte une frequence anormalement elevee de transactions.
- *
- * @param {Object} transaction - { client_id }
- * @param {Object} client - { id, first_name, last_name }
- * @param {Object} context - {}
- * @returns {Object} { triggered, score, detail }
- */
-function checkVelocity(transaction, client, context = {}) {
+async function checkVelocity(transaction, client, context = {}) {
   const rule = getRuleConfig('velocity');
   if (!rule.enabled) return { triggered: false, score: 0, detail: null };
 
@@ -209,8 +172,7 @@ function checkVelocity(transaction, client, context = {}) {
   const multiplier = rule.params.multiplier || 3.0;
   const absoluteMin = rule.params.absolute_min || 10;
 
-  // Compter les transactions sur la periode
-  const periodRow = db.get(`
+  const periodRow = await get(`
     SELECT COUNT(*) as count
     FROM transactions
     WHERE client_id = ?
@@ -219,8 +181,7 @@ function checkVelocity(transaction, client, context = {}) {
 
   const periodCount = (periodRow && periodRow.count) || 0;
 
-  // Calculer la frequence historique (moyenne par semaine sur 90 jours)
-  const historyRow = db.get(`
+  const historyRow = await get(`
     SELECT COUNT(*) as count
     FROM transactions
     WHERE client_id = ?
@@ -230,7 +191,6 @@ function checkVelocity(transaction, client, context = {}) {
   const historyCount = (historyRow && historyRow.count) || 0;
   const avgPerWeek = (historyCount / 90) * periodDays;
 
-  // Si pas d'historique, utiliser le seuil absolu
   if (avgPerWeek === 0 && periodCount < absoluteMin) {
     return { triggered: false, score: 0, detail: null };
   }
@@ -261,20 +221,12 @@ function checkVelocity(transaction, client, context = {}) {
 // Regle 4 : Matching sanctions
 // ===============================================================
 
-/**
- * Verifie si le nom du client correspond a une entree dans les sanctions.
- *
- * @param {Object} transaction - (non utilise)
- * @param {Object} client - { id, first_name, last_name }
- * @param {Object} context - { sanctionsList }
- * @returns {Object} { triggered, score, detail }
- */
-function checkSanctionsMatch(transaction, client, context = {}) {
+async function checkSanctionsMatch(transaction, client, context = {}) {
   const rule = getRuleConfig('sanctions_match');
   if (!rule.enabled) return { triggered: false, score: 0, detail: null };
 
   const threshold = rule.params.similarity_threshold || 0.80;
-  const sanctionsList = context.sanctionsList || db.all('SELECT * FROM sanctions WHERE status = ? AND type = ?', ['active', 'person']);
+  const sanctionsList = context.sanctionsList || await all('SELECT * FROM sanctions WHERE status = ? AND type = ?', ['active', 'person']);
 
   const fullName = `${client.first_name} ${client.last_name}`;
   const result = matching.checkClient(fullName, sanctionsList, threshold);
@@ -304,14 +256,6 @@ function checkSanctionsMatch(transaction, client, context = {}) {
 // Regle 5 : Client PPE
 // ===============================================================
 
-/**
- * Verifie si le client est une Personne Politiquement Exposee.
- *
- * @param {Object} transaction - (non utilise)
- * @param {Object} client - { id, first_name, last_name, is_pep, pep_function }
- * @param {Object} context - {}
- * @returns {Object} { triggered, score, detail }
- */
 function checkPEPFlag(transaction, client, context = {}) {
   const rule = getRuleConfig('pep_flag');
   if (!rule.enabled) return { triggered: false, score: 0, detail: null };
@@ -337,15 +281,7 @@ function checkPEPFlag(transaction, client, context = {}) {
 // Regle 6 : Solde global cumule
 // ===============================================================
 
-/**
- * Verifie si le solde total du client depasse le seuil d'attention.
- *
- * @param {Object} transaction - (non utilise)
- * @param {Object} client - { id, first_name, last_name, total_balance }
- * @param {Object} context - {}
- * @returns {Object} { triggered, score, detail }
- */
-function checkCumulativeBalance(transaction, client, context = {}) {
+async function checkCumulativeBalance(transaction, client, context = {}) {
   const rule = getRuleConfig('cumulative_balance');
   if (!rule.enabled) return { triggered: false, score: 0, detail: null };
 
@@ -354,7 +290,6 @@ function checkCumulativeBalance(transaction, client, context = {}) {
 
   const balance = client.total_balance || 0;
 
-  // Verifier le solde
   if (balance > balanceThreshold) {
     const accounts = JSON.parse(client.account_numbers || '[]');
     return {
@@ -371,8 +306,7 @@ function checkCumulativeBalance(transaction, client, context = {}) {
     };
   }
 
-  // Verifier les mouvements mensuels
-  const movementRow = db.get(`
+  const movementRow = await get(`
     SELECT SUM(amount) as total
     FROM transactions
     WHERE client_id = ?
@@ -402,52 +336,39 @@ function checkCumulativeBalance(transaction, client, context = {}) {
 // Evaluation globale
 // ===============================================================
 
-/**
- * Evalue toutes les regles pour une transaction donnee.
- *
- * @param {Object} transaction - { id, client_id, type, amount, date, branch, account_number }
- * @param {Object} client - { id, first_name, last_name, is_pep, pep_function, total_balance, account_numbers }
- * @param {Object} context - { sanctionsList, averageAmount, periodDays }
- * @returns {Object} { score, riskLevel, rulesTriggered, rulesDetail }
- */
-function evaluateAll(transaction, client, context = {}) {
+async function evaluateAll(transaction, client, context = {}) {
   let score = 0;
   const rulesTriggered = [];
   const rulesDetail = [];
 
-  // Regle 1 : Montant inhabituel
-  const r1 = checkUnusualAmount(transaction, client, context);
+  const r1 = await checkUnusualAmount(transaction, client, context);
   if (r1.triggered) {
     score += r1.score;
     rulesTriggered.push('unusual_amount');
     rulesDetail.push(r1.detail);
   }
 
-  // Regle 2 : Structuring
-  const r2 = checkStructuring(transaction, client, context);
+  const r2 = await checkStructuring(transaction, client, context);
   if (r2.triggered) {
     score += r2.score;
     rulesTriggered.push('structuring');
     rulesDetail.push(r2.detail);
   }
 
-  // Regle 3 : Velo cite
-  const r3 = checkVelocity(transaction, client, context);
+  const r3 = await checkVelocity(transaction, client, context);
   if (r3.triggered) {
     score += r3.score;
     rulesTriggered.push('velocity');
     rulesDetail.push(r3.detail);
   }
 
-  // Regle 4 : Sanctions
-  const r4 = checkSanctionsMatch(transaction, client, context);
+  const r4 = await checkSanctionsMatch(transaction, client, context);
   if (r4.triggered) {
     score += r4.score;
     rulesTriggered.push('sanctions_match');
     rulesDetail.push(r4.detail);
   }
 
-  // Regle 5 : PPE
   const r5 = checkPEPFlag(transaction, client, context);
   if (r5.triggered) {
     score += r5.score;
@@ -455,18 +376,14 @@ function evaluateAll(transaction, client, context = {}) {
     rulesDetail.push(r5.detail);
   }
 
-  // Regle 6 : Solde global
-  const r6 = checkCumulativeBalance(transaction, client, context);
+  const r6 = await checkCumulativeBalance(transaction, client, context);
   if (r6.triggered) {
     score += r6.score;
     rulesTriggered.push('cumulative_balance');
     rulesDetail.push(r6.detail);
   }
 
-  // Plafonnement a 100
   score = Math.min(score, 100);
-
-  // Determiner le palier de risque
   const riskLevel = getRiskLevel(score);
 
   return {
@@ -477,12 +394,6 @@ function evaluateAll(transaction, client, context = {}) {
   };
 }
 
-/**
- * Convertit un score en palier de risque.
- *
- * @param {number} score - Score total (0-100)
- * @returns {string} 'low', 'medium' ou 'high'
- */
 function getRiskLevel(score) {
   if (score <= 20) return 'low';
   if (score <= 60) return 'medium';

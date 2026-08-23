@@ -25,6 +25,7 @@ const config = {
   NODE_ENV: process.env.NODE_ENV || 'development',
 
   // Base de donnees
+  DATABASE_URL: process.env.DATABASE_URL || '',
   DB_PATH: process.env.DB_PATH || path.resolve(__dirname, '../../data/data.db'),
 
   // Sanctions API (optionnel)

@@ -1,0 +1,76 @@
+{
+  "rules": [
+    {
+      "name": "unusual_amount",
+      "description": "Montant inhabituel par rapport à l'historique du client",
+      "enabled": true,
+      "weight": 25,
+      "params": {
+        "multiplier": 3.0,
+        "absolute_threshold": 100000,
+        "history_days": 90
+      }
+    },
+    {
+      "name": "structuring",
+      "description": "Fractionnement de transactions pour éviter le seuil de déclaration",
+      "enabled": true,
+      "weight": 40,
+      "params": {
+        "min_transactions": 3,
+        "cumulative_threshold": 400000,
+        "declaration_threshold": 500000,
+        "period_hours": 24
+      }
+    },
+    {
+      "name": "velocity",
+      "description": "Fréquence anormalement élevée de transactions",
+      "enabled": true,
+      "weight": 30,
+      "params": {
+        "multiplier": 3.0,
+        "absolute_min": 10,
+        "period_days": 7
+      }
+    },
+    {
+      "name": "sanctions_match",
+      "description": "Correspondance avec une liste de personnes/entités sanctionnées",
+      "enabled": true,
+      "weight": 50,
+      "params": {
+        "similarity_threshold": 0.80,
+        "algorithm": "hybrid"
+      }
+    },
+    {
+      "name": "pep_flag",
+      "description": "Client identifié comme Personne Politiquement Exposée",
+      "enabled": true,
+      "weight": 20,
+      "params": {
+        "threshold_reduction": 0.7,
+        "surveillance_enhanced": true
+      }
+    },
+    {
+      "name": "cumulative_balance",
+      "description": "Solde global cumulé sur plusieurs comptes dépasse le seuil",
+      "enabled": true,
+      "weight": 15,
+      "params": {
+        "balance_threshold": 5000000,
+        "movement_threshold": 2000000
+      }
+    }
+  ],
+  "scoring": {
+    "levels": {
+      "low": { "min": 0, "max": 20, "color": "green", "label": "Faible" },
+      "medium": { "min": 21, "max": 60, "color": "orange", "label": "Moyen" },
+      "high": { "min": 61, "max": 100, "color": "red", "label": "Élevé" }
+    },
+    "max_score": 100
+  }
+}
